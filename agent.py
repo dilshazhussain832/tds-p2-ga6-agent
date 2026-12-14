@@ -35,10 +35,10 @@ def get_llm_client() -> tuple[OpenAI, str]:
     if os.environ.get("GITHUB_TOKEN"):
         return (
             OpenAI(
-                base_url="https://models.inference.ai.azure.com",
+                base_url="https://models.github.ai/inference",
                 api_key=os.environ["GITHUB_TOKEN"],
             ),
-            os.environ.get("LLM_MODEL", "gpt-4o"),
+            os.environ.get("LLM_MODEL", "openai/gpt-4o"),
         )
     if os.environ.get("GROQ_API_KEY"):
         return (
