@@ -184,13 +184,14 @@ async def handle_telegram(state: dict) -> None:
                 state["solved_tg_ids"].append(m.id)
                 continue
 
-            # Look for `/answer <slug> ...`
+            # Look for `/answer <slug> ...` or `/test_agent HASH`
             match = re.search(r"/answer\s+([a-zA-Z0-9_-]+)", m.text)
-            if not match:
+            is_test_agent = "Send /test_agent" in m.text
+            if not match and not is_test_agent:
                 continue
-            slug = match.group(1)
+            slug = match.group(1) if match else "test_agent"
             # Skip known permanent/closed questions unless it's a new slug
-            if slug in ("attendance",) or slug in state["solved_slugs"]:
+            if slug in ("attendance",) or (slug != "test_agent" and slug in state["solved_slugs"]):
                 state["solved_tg_ids"].append(m.id)
                 continue
 
@@ -198,8 +199,9 @@ async def handle_telegram(state: dict) -> None:
             feedback = ""
             solved = False
             for attempt in range(3):
+                cmd_prefix = "/test_agent" if is_test_agent else f"/answer {slug}"
                 prompt = (
-                    f"Solve this Telegram bot task and return ONLY the exact ANSWER string to pass to `/answer {slug} ANSWER`.\n\n"
+                    f"Solve this Telegram bot task and return ONLY the exact ANSWER string to pass to `{cmd_prefix} ANSWER`.\n\n"
                     f"Task message:\n{m.text}\n"
                 )
                 if feedback:
@@ -208,7 +210,7 @@ async def handle_telegram(state: dict) -> None:
                 ans = solve_with_llm(prompt)
                 if not ans:
                     continue
-                cmd = ans if ans.startswith("/answer") else f"/answer {slug} {ans}"
+                cmd = ans if ans.startswith(cmd_prefix) else f"{cmd_prefix} {ans}"
                 print(f"[TG] Attempt {attempt+1} sending: {cmd[:120]}")
                 await client.send_message(bot, cmd, reply_to=m.id)
                 await asyncio.sleep(5)
