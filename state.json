@@ -1,5 +1,10 @@
 {
   "solved_tg_ids": [],
-  "solved_slugs": [],
+  "solved_slugs": [
+    "attendance",
+    "participation",
+    "participation-2",
+    "awake-995b75d7df"
+  ],
   "solved_charts": []
 }

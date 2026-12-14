@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
-from openai import OpenAI
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 
@@ -31,24 +31,108 @@ def save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def get_llm_client() -> tuple[OpenAI, str]:
+def call_chat_completions(messages: list[dict], tools: list[dict]) -> dict:
+    endpoints = []
     if os.environ.get("GITHUB_TOKEN"):
-        return (
-            OpenAI(
-                base_url="https://models.github.ai/inference",
-                api_key=os.environ["GITHUB_TOKEN"],
-            ),
-            os.environ.get("LLM_MODEL", "openai/gpt-4o"),
-        )
+        endpoints.append((
+            "https://models.github.ai/inference/chat/completions",
+            os.environ["GITHUB_TOKEN"],
+            os.environ.get("LLM_MODEL", "openai/gpt-4o-mini"),
+        ))
     if os.environ.get("GROQ_API_KEY"):
-        return (
-            OpenAI(
-                base_url="https://api.groq.com/openai/v1",
-                api_key=os.environ["GROQ_API_KEY"],
-            ),
+        endpoints.append((
+            "https://api.groq.com/openai/v1/chat/completions",
+            os.environ["GROQ_API_KEY"],
             "llama-3.3-70b-versatile",
+        ))
+    if not endpoints:
+        raise RuntimeError("No GITHUB_TOKEN or GROQ_API_KEY found in environment.")
+
+    last_err = None
+    for url, key, model in endpoints:
+        payload = json.dumps({
+            "model": model,
+            "messages": messages,
+            "tools": tools,
+            "temperature": 0,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+                "User-Agent": "tds-agent/1.0",
+            },
         )
-    raise RuntimeError("No GITHUB_TOKEN or GROQ_API_KEY found in environment.")
+        try:
+            with urllib.request.urlopen(req, timeout=45) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                if isinstance(data, dict) and "choices" in data:
+                    return data
+                last_err = f"Unexpected response from {url}: {str(data)[:300]}"
+        except Exception as e:
+            last_err = f"{url} error: {e}"
+    raise RuntimeError(last_err or "All LLM endpoints failed")
+
+
+def solve_with_llm(prompt: str, image_path: str | None = None) -> str:
+    # Fast deterministic path for git hash-object / blob hash tasks
+    if "git hash-object" in prompt and "without a newline" in prompt:
+        m = re.search(r"without a newline:\s*\n+\s*(.+?)\s*\n+\s*Run git hash-object", prompt, re.S)
+        if m:
+            line = m.group(1).strip()
+            res = subprocess.run(
+                ["git", "hash-object", "--stdin"],
+                input=line.encode("utf-8"),
+                capture_output=True,
+                check=True,
+            )
+            return res.stdout.decode("utf-8").strip()
+
+    user_content: list[dict] | str
+    if image_path and Path(image_path).exists():
+        b64 = base64.b64encode(Path(image_path).read_bytes()).decode("ascii")
+        user_content = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+        ]
+    else:
+        user_content = prompt
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are an autonomous TDS exam & project solver. "
+                "Use run_python or run_bash to compute exact answers deterministically. "
+                "Do not guess when you can compute. "
+                "When you have the final answer, output ONLY the exact final answer text with no markdown fences or extra commentary."
+            ),
+        },
+        {"role": "user", "content": user_content},
+    ]
+
+    with tempfile.TemporaryDirectory() as workdir:
+        for _ in range(8):
+            resp = call_chat_completions(messages, TOOLS)
+            msg = resp["choices"][0]["message"]
+            messages.append(msg)
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                return (msg.get("content") or "").strip()
+            for tc in tool_calls:
+                fn = tc["function"]
+                args = json.loads(fn.get("arguments") or "{}")
+                result = exec_tool(fn["name"], args, workdir)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": result,
+                    }
+                )
+    return ""
 
 
 TOOLS = [
@@ -109,56 +193,6 @@ def exec_tool(name: str, args: dict, workdir: str) -> str:
         return f"ERROR: {e}"
 
 
-def solve_with_llm(prompt: str, image_path: str | None = None) -> str:
-    client, model = get_llm_client()
-    user_content: list[dict] | str
-    if image_path and Path(image_path).exists():
-        b64 = base64.b64encode(Path(image_path).read_bytes()).decode("ascii")
-        user_content = [
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-        ]
-    else:
-        user_content = prompt
-
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are an autonomous TDS exam & project solver. "
-                "Use run_python or run_bash to compute exact answers deterministically. "
-                "Do not guess when you can compute. "
-                "When you have the final answer, output ONLY the exact final answer text with no markdown fences or extra commentary."
-            ),
-        },
-        {"role": "user", "content": user_content},
-    ]
-
-    with tempfile.TemporaryDirectory() as workdir:
-        for _ in range(8):
-            resp = client.chat.completions.create(
-                model=model,
-                messages=messages,
-                tools=TOOLS,
-                temperature=0,
-            )
-            msg = resp.choices[0].message
-            messages.append(msg.model_dump(exclude_none=True))
-            if not msg.tool_calls:
-                return (msg.content or "").strip()
-            for tc in msg.tool_calls:
-                args = json.loads(tc.function.arguments or "{}")
-                result = exec_tool(tc.function.name, args, workdir)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": result,
-                    }
-                )
-    return ""
-
-
 async def handle_telegram(state: dict) -> None:
     api_id = os.environ.get("TG_API_ID")
     api_hash = os.environ.get("TG_API_HASH")
@@ -173,10 +207,14 @@ async def handle_telegram(state: dict) -> None:
         bot = await client.get_entity(BOT_USERNAME)
         msgs = await client.get_messages(bot, limit=15)
         # Process oldest -> newest
+        now_utc = datetime.now(timezone.utc)
         for m in reversed(msgs):
             if m.out or not m.text:
                 continue
             if m.id in state["solved_tg_ids"]:
+                continue
+            if m.date and (now_utc - m.date).total_seconds() > 43200:
+                state["solved_tg_ids"].append(m.id)
                 continue
 
             # Ignore summary/results/welcome messages
