@@ -1,10 +1,22 @@
 {
-  "solved_tg_ids": [],
+  "solved_tg_ids": [
+    3032,
+    3033,
+    3034,
+    3035,
+    3037,
+    3060,
+    3061,
+    3062,
+    3063,
+    3071
+  ],
   "solved_slugs": [
     "attendance",
     "participation",
     "participation-2",
-    "awake-995b75d7df"
+    "awake-995b75d7df",
+    "test_agent"
   ],
   "solved_charts": []
 }
