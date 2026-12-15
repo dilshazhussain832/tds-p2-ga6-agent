@@ -314,7 +314,7 @@ async def handle_ga6_chart(state: dict) -> None:
             await page.screenshot(path=shot_path, full_page=True)
             dom_text = await page.evaluate("() => document.body.innerText")
             html_snip = await page.evaluate("() => document.documentElement.outerHTML.slice(0, 25000)")
-            # Try probing SVG / Canvas / ECharts / Chart.js / Plotly / Highcharts data in page
+            # Try probing SVG / Canvas / ECharts / Chart.js / Plotly / Highcharts / D3 data in page
             chart_data = await page.evaluate("""() => {
               const out = {};
               if (window.Chart && Chart.instances) {
@@ -323,6 +323,18 @@ async def handle_ga6_chart(state: dict) -> None:
               if (window.echarts) {
                 out.echarts = Array.from(document.querySelectorAll('[_echarts_instance_]')).map(el => echarts.getInstanceByDom(el)?.getOption());
               }
+              if (window.Highcharts && Highcharts.charts) {
+                out.highcharts = Highcharts.charts.filter(Boolean).map(c => c.series.map(s => ({ name: s.name, data: s.options.data })));
+              }
+              const plotlyDiv = document.querySelector('.js-plotly-plot');
+              if (plotlyDiv && plotlyDiv.data) {
+                out.plotly = plotlyDiv.data;
+              }
+              const d3Data = Array.from(document.querySelectorAll('svg *')).map(el => el.__data__).filter(v => v !== undefined);
+              if (d3Data.length) {
+                out.d3 = d3Data.slice(0, 200);
+              }
+              out.scripts = Array.from(document.querySelectorAll('script')).map(s => s.textContent).filter(t => t && t.trim()).map(t => t.slice(0, 8000));
               out.svgs = Array.from(document.querySelectorAll('svg')).map(s => s.outerHTML.slice(0, 15000));
               return out;
             }""")
