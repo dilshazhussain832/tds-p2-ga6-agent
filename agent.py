@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -39,6 +40,11 @@ def call_chat_completions(messages: list[dict], tools: list[dict]) -> dict:
             os.environ["GITHUB_TOKEN"],
             os.environ.get("LLM_MODEL", "openai/gpt-4o-mini"),
         ))
+        endpoints.append((
+            "https://models.inference.ai.azure.com/chat/completions",
+            os.environ["GITHUB_TOKEN"],
+            "gpt-4o-mini",
+        ))
     if os.environ.get("GROQ_API_KEY"):
         endpoints.append((
             "https://api.groq.com/openai/v1/chat/completions",
@@ -61,16 +67,25 @@ def call_chat_completions(messages: list[dict], tools: list[dict]) -> dict:
             data=payload,
             headers={
                 "Content-Type": "application/json",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
                 "Authorization": f"Bearer {key}",
                 "User-Agent": "tds-agent/1.0",
             },
         )
         try:
             with urllib.request.urlopen(req, timeout=45) as r:
-                data = json.loads(r.read().decode("utf-8"))
+                raw_body = r.read().decode("utf-8", "ignore")
+                if not raw_body.strip():
+                    last_err = f"{url} returned empty body (status {r.status})"
+                    continue
+                data = json.loads(raw_body)
                 if isinstance(data, dict) and "choices" in data:
                     return data
-                last_err = f"Unexpected response from {url}: {str(data)[:300]}"
+                last_err = f"Unexpected response from {url}: {raw_body[:300]}"
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", "ignore")[:300]
+            last_err = f"{url} HTTP {e.code}: {err_body}"
         except Exception as e:
             last_err = f"{url} error: {e}"
     raise RuntimeError(last_err or "All LLM endpoints failed")
@@ -391,9 +406,20 @@ async def handle_ga6_chart(state: dict) -> None:
 
 async def main() -> None:
     state = load_state()
-    await handle_telegram(state)
-    await handle_ga6_chart(state)
+    errors = []
+    try:
+        await handle_telegram(state)
+    except Exception as e:
+        print(f"[TG] Error: {e}")
+        errors.append(f"TG: {e}")
+    try:
+        await handle_ga6_chart(state)
+    except Exception as e:
+        print(f"[GA6] Error: {e}")
+        errors.append(f"GA6: {e}")
     save_state(state)
+    if errors:
+        raise RuntimeError(" | ".join(errors))
 
 
 if __name__ == "__main__":
