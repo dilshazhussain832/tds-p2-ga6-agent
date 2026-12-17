@@ -1,0 +1,1 @@
+Extracted values directly from data points bucket integers multiplied by 5000 based on axis scale (0k to 100k with bucket unit = 5k).
