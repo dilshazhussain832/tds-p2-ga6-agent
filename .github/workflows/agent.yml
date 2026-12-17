@@ -37,6 +37,7 @@ jobs:
           TG_SESSION: ${{ secrets.TG_SESSION }}
           GA6_EMAIL: ${{ secrets.GA6_EMAIL }}
           GA6_QUIZ_SIGN: ${{ secrets.GA6_QUIZ_SIGN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python agent.py
 

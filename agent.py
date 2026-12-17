@@ -34,16 +34,11 @@ def save_state(state: dict) -> None:
 
 def call_chat_completions(messages: list[dict], tools: list[dict]) -> dict:
     endpoints = []
-    if os.environ.get("GITHUB_TOKEN"):
+    if os.environ.get("GEMINI_API_KEY"):
         endpoints.append((
-            "https://models.github.ai/inference/chat/completions",
-            os.environ["GITHUB_TOKEN"],
-            os.environ.get("LLM_MODEL", "openai/gpt-4o-mini"),
-        ))
-        endpoints.append((
-            "https://models.inference.ai.azure.com/chat/completions",
-            os.environ["GITHUB_TOKEN"],
-            "gpt-4o-mini",
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            os.environ["GEMINI_API_KEY"],
+            "gemini-2.5-flash",
         ))
     if os.environ.get("GROQ_API_KEY"):
         endpoints.append((
@@ -51,10 +46,16 @@ def call_chat_completions(messages: list[dict], tools: list[dict]) -> dict:
             os.environ["GROQ_API_KEY"],
             "llama-3.3-70b-versatile",
         ))
+    if os.environ.get("GITHUB_TOKEN"):
+        endpoints.append((
+            "https://models.github.ai/inference/chat/completions",
+            os.environ["GITHUB_TOKEN"],
+            os.environ.get("LLM_MODEL", "openai/gpt-4o-mini"),
+        ))
     if not endpoints:
-        raise RuntimeError("No GITHUB_TOKEN or GROQ_API_KEY found in environment.")
+        raise RuntimeError("No GEMINI_API_KEY, GROQ_API_KEY, or GITHUB_TOKEN found.")
 
-    last_err = None
+    errs = []
     for url, key, model in endpoints:
         payload = json.dumps({
             "model": model,
@@ -67,8 +68,7 @@ def call_chat_completions(messages: list[dict], tools: list[dict]) -> dict:
             data=payload,
             headers={
                 "Content-Type": "application/json",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
+                "Accept": "application/json",
                 "Authorization": f"Bearer {key}",
                 "User-Agent": "tds-agent/1.0",
             },
@@ -77,24 +77,28 @@ def call_chat_completions(messages: list[dict], tools: list[dict]) -> dict:
             with urllib.request.urlopen(req, timeout=45) as r:
                 raw_body = r.read().decode("utf-8", "ignore")
                 if not raw_body.strip():
-                    last_err = f"{url} returned empty body (status {r.status})"
+                    errs.append(f"{url} empty body (status {r.status})")
                     continue
                 data = json.loads(raw_body)
                 if isinstance(data, dict) and "choices" in data:
                     return data
-                last_err = f"Unexpected response from {url}: {raw_body[:300]}"
+                errs.append(f"{url} unexpected: {raw_body[:200]}")
         except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", "ignore")[:300]
-            last_err = f"{url} HTTP {e.code}: {err_body}"
+            err_body = e.read().decode("utf-8", "ignore")[:200]
+            errs.append(f"{url} HTTP {e.code}: {err_body}")
         except Exception as e:
-            last_err = f"{url} error: {e}"
-    raise RuntimeError(last_err or "All LLM endpoints failed")
+            errs.append(f"{url} error: {e}")
+    raise RuntimeError(" ; ".join(errs))
 
 
 def solve_with_llm(prompt: str, image_path: str | None = None) -> str:
-    # Fast deterministic path for git hash-object / blob hash tasks
-    if "git hash-object" in prompt and "without a newline" in prompt:
-        m = re.search(r"without a newline:\s*\n+\s*(.+?)\s*\n+\s*Run git hash-object", prompt, re.S)
+    # Fast deterministic path for git blob hash tasks
+    if "git hash-object" in prompt or "Git blob hash" in prompt:
+        m = re.search(
+            r"(?:without a newline|no trailing newline)\)?:\s*\n+\s*(.+?)\s*\n+\s*(?:Commit it|Run git hash-object)",
+            prompt,
+            re.S,
+        )
         if m:
             line = m.group(1).strip()
             res = subprocess.run(
