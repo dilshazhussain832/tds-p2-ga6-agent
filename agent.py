@@ -38,7 +38,7 @@ def call_chat_completions(messages: list[dict], tools: list[dict]) -> dict:
         endpoints.append((
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             os.environ["GEMINI_API_KEY"],
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
         ))
     if os.environ.get("GROQ_API_KEY"):
         endpoints.append((
