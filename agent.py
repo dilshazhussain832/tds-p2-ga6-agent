@@ -296,8 +296,12 @@ def http_json(url: str, data: dict | None = None) -> dict:
     if body is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=body, headers=headers)
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.loads(r.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", "ignore")[:400]
+        raise RuntimeError(f"HTTP {e.code} from {url}: {err_body}")
 
 
 async def handle_ga6_chart(state: dict) -> None:
@@ -398,11 +402,21 @@ async def handle_ga6_chart(state: dict) -> None:
     subprocess.run(["git", "push"], check=True)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     permalink = f"https://github.com/{repo}/blob/{sha}/charts/{safe_dir}/report.json"
-    print(f"[GA6] Submitting permalink: {permalink}")
-    res = http_json(
-        f"{EXAM_BASE}/night-chart-submit",
-        {"email": email, "quizSign": quiz_sign, "url": permalink},
-    )
+    print(f"[GA6] Waiting 4s for GitHub propagation, then submitting: {permalink}")
+    await asyncio.sleep(4)
+    res = {}
+    for attempt in range(3):
+        try:
+            res = http_json(
+                f"{EXAM_BASE}/night-chart-submit",
+                {"email": email, "quizSign": quiz_sign, "url": permalink},
+            )
+            break
+        except Exception as e:
+            print(f"[GA6] Submit attempt {attempt+1} error: {e}")
+            if attempt == 2:
+                raise
+            await asyncio.sleep(4)
     print(f"[GA6] Submit result: {res}")
     if float(res.get("score") or 0) > 0:
         state["solved_charts"].append(deadline_key)
